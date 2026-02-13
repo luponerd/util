@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Link Extractor Pro</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background-color: #f3f4f6;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        .link-card:hover {
+            transform: translateY(-2px);
+            transition: all 0.2s ease;
+        }
+    </style>
+</head>
+<body class="p-4 md:p-8">
+    <div class="max-w-4xl mx-auto">
+        <header class="mb-8 text-center">
+            <h1 class="text-3xl font-bold text-gray-800 mb-2">🔗 Link Extractor</h1>
+            <p class="text-gray-600">Incolla un URL di GitHub per estrarre i link dalla pagina pubblicata (GitHub Pages).</p>
+        </header>
+
+        <!-- Sezione Input -->
+        <div class="bg-white p-6 rounded-xl shadow-md mb-8">
+            <div class="flex flex-col md:flex-row gap-4">
+                <input 
+                    type="url" 
+                    id="urlInput" 
+                    placeholder="https://github.com/utente/repo/blob/main/index.html" 
+                    class="flex-1 p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    value="https://github.com/gomboalvapore/test/blob/main/redirect.html"
+                >
+                <button 
+                    onclick="extractLinks()" 
+                    id="extractBtn"
+                    class="bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 px-6 rounded-lg transition-colors flex items-center justify-center"
+                >
+                    <span>Estrai Link</span>
+                    <div id="loader" class="hidden ml-2 w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                </button>
+            </div>
+            <p id="statusMsg" class="mt-3 text-sm text-gray-500 italic"></p>
+        </div>
+
+        <!-- Sezione Risultati -->
+        <div id="resultsContainer" class="hidden">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-xl font-semibold text-gray-700">Link Trovati (<span id="linkCount">0</span>)</h2>
+                <button 
+                    onclick="copyAllLinks()" 
+                    class="text-sm text-blue-600 hover:underline font-medium"
+                >
+                    Copia tutti i link
+                </button>
+            </div>
+            <div id="linksList" class="grid gap-3">
+                <!-- I link verranno iniettati qui -->
+            </div>
+        </div>
+
+        <!-- Stato vuoto -->
+        <div id="emptyState" class="text-center py-20 bg-gray-50 border-2 border-dashed border-gray-200 rounded-xl">
+            <p class="text-gray-400">Nessun link da mostrare. Inserisci un URL e clicca su "Estrai".</p>
+        </div>
+    </div>
+
+    <!-- Messaggio di notifica (Toast) -->
+    <div id="toast" class="fixed bottom-5 right-5 bg-gray-800 text-white px-6 py-3 rounded-lg shadow-lg transform translate-y-20 transition-transform duration-300 z-50">
+        Messaggio copiato!
+    </div>
+
+    <script>
+        /**
+         * Trasforma URL di GitHub Blob in URL di GitHub Pages
+         * Esempio: https://github.com/gomboalvapore/test/blob/main/redirect.html
+         * Diventa: https://gomboalvapore.github.io/test/redirect.html
+         */
+        function transformGitHubUrl(url) {
+            try {
+                const urlObj = new URL(url);
+                if (urlObj.hostname === 'github.com') {
+                    const pathParts = urlObj.pathname.split('/').filter(p => p !== '');
+                    // Struttura attesa: [utente, repo, blob, ramo, ...percorso]
+                    if (pathParts.length >= 4 && pathParts[2] === 'blob') {
+                        const user = pathParts[0];
+                        const repo = pathParts[1];
+                        const filePath = pathParts.slice(4).join('/');
+                        return `https://${user}.github.io/${repo}/${filePath}`;
+                    }
+                }
+            } catch (e) {
+                console.error("Errore nella trasformazione URL:", e);
+            }
+            return url;
+        }
+
+        /**
+         * Funzione principale per estrarre i link
+         */
+        async function extractLinks() {
+            const rawInput = document.getElementById('urlInput').value.trim();
+            const btn = document.getElementById('extractBtn');
+            const loader = document.getElementById('loader');
+            const statusMsg = document.getElementById('statusMsg');
+            const resultsContainer = document.getElementById('resultsContainer');
+            const linksList = document.getElementById('linksList');
+            const emptyState = document.getElementById('emptyState');
+            const linkCount = document.getElementById('linkCount');
+
+            if (!rawInput) {
+                showToast("Per favore, inserisci un URL.");
+                return;
+            }
+
+            const targetUrl = transformGitHubUrl(rawInput);
+
+            // Stato UI: Caricamento
+            btn.disabled = true;
+            loader.classList.remove('hidden');
+            statusMsg.innerHTML = `Visitando: <a href="${targetUrl}" target="_blank" class="text-blue-500 underline">${targetUrl}</a>`;
+            
+            linksList.innerHTML = '';
+            
+            try {
+                // Utilizziamo AllOrigins per bypassare CORS
+                const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}&timestamp=${Date.now()}`;
+                
+                const response = await fetch(proxyUrl);
+                if (!response.ok) throw new Error("Errore nella connessione al proxy.");
+                
+                const data = await response.json();
+                const htmlContent = data.contents;
+
+                if (!htmlContent) {
+                    throw new Error("Impossibile leggere il contenuto della pagina pubblicata.");
+                }
+
+                // Parsing del contenuto HTML
+                const parser = new DOMParser();
+                const doc = parser.parseFromString(htmlContent, 'text/html');
+                
+                // Estrazione link (tag <a>)
+                const anchors = Array.from(doc.querySelectorAll('a'));
+                
+                // Normalizzazione link relativi
+                const base = new URL(targetUrl);
+                const absoluteLinks = anchors
+                    .map(a => {
+                        const href = a.getAttribute('href');
+                        if (!href || href.startsWith('#') || href.startsWith('javascript:')) return null;
+                        try {
+                            return {
+                                text: a.innerText.trim() || a.getAttribute('title') || "Link senza testo",
+                                href: new URL(href, base.href).href
+                            };
+                        } catch(e) { return null; }
+                    })
+                    .filter(item => item !== null && item.href.startsWith('http'));
+
+                // Rimozione duplicati
+                const uniqueLinks = Array.from(new Map(absoluteLinks.map(l => [l.href, l])).values());
+
+                // Aggiornamento UI
+                if (uniqueLinks.length > 0) {
+                    uniqueLinks.forEach(link => {
+                        const card = createLinkCard(link);
+                        linksList.appendChild(card);
+                    });
+                    
+                    linkCount.textContent = uniqueLinks.length;
+                    resultsContainer.classList.remove('hidden');
+                    emptyState.classList.add('hidden');
+                } else {
+                    statusMsg.textContent = "Nessun link trovato nella pagina caricata.";
+                    resultsContainer.classList.add('hidden');
+                    emptyState.classList.remove('hidden');
+                }
+
+            } catch (error) {
+                console.error(error);
+                statusMsg.textContent = "Errore: " + error.message;
+                showToast("Errore durante l'estrazione.");
+            } finally {
+                btn.disabled = false;
+                loader.classList.add('hidden');
+            }
+        }
+
+        /**
+         * Crea l'elemento HTML per ogni link trovato
+         */
+        function createLinkCard(link) {
+            const div = document.createElement('div');
+            div.className = "bg-white p-4 rounded-lg shadow-sm border border-gray-100 flex justify-between items-center link-card";
+            
+            div.innerHTML = `
+                <div class="overflow-hidden mr-4">
+                    <p class="text-sm font-bold text-gray-800 truncate">${link.text}</p>
+                    <p class="text-xs text-blue-500 truncate">${link.href}</p>
+                </div>
+                <div class="flex gap-2 shrink-0">
+                    <button onclick="copyToClipboard('${link.href}')" class="p-2 hover:bg-gray-100 rounded text-gray-600" title="Copia Link">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                        </svg>
+                    </button>
+                    <a href="${link.href}" target="_blank" class="p-2 hover:bg-gray-100 rounded text-gray-600" title="Apri Link">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                        </svg>
+                    </a>
+                </div>
+            `;
+            return div;
+        }
+
+        /**
+         * Copia un singolo link
+         */
+        function copyToClipboard(text) {
+            const el = document.createElement('textarea');
+            el.value = text;
+            document.body.appendChild(el);
+            el.select();
+            document.execCommand('copy');
+            document.body.removeChild(el);
+            showToast("Link copiato negli appunti!");
+        }
+
+        /**
+         * Copia tutti i link trovati come lista
+         */
+        function copyAllLinks() {
+            const links = Array.from(document.querySelectorAll('#linksList p.text-blue-500')).map(p => p.innerText);
+            if (links.length === 0) return;
+            
+            const text = links.join('\n');
+            const el = document.createElement('textarea');
+            el.value = text;
+            document.body.appendChild(el);
+            el.select();
+            document.execCommand('copy');
+            document.body.removeChild(el);
+            showToast(`Copiati ${links.length} link negli appunti!`);
+        }
+
+        /**
+         * Mostra un messaggio di notifica
+         */
+        function showToast(message) {
+            const toast = document.getElementById('toast');
+            toast.textContent = message;
+            toast.classList.remove('translate-y-20');
+            setTimeout(() => {
+                toast.classList.add('translate-y-20');
+            }, 3000);
+        }
+    </script>
+</body>
+</html>
